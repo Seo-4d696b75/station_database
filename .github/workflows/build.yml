@@ -21,13 +21,13 @@ jobs:
       # see https://github.com/marketplace/actions/create-github-app-token
       - name: Generate token
         id: generate_token
-        uses: actions/create-github-app-token@v3.0.0
+        uses: actions/create-github-app-token@v3.4.0
         with:
           app-id: ${{ secrets.APP_ID }}
           private-key: ${{ secrets.PRIVATE_KEY }}
           permission-contents: write
       - name: Checkout code
-        uses: actions/checkout@v6.0.2
+        uses: actions/checkout@v7.0.1
         with:
           ref: ${{ github.ref }}
           token: ${{ steps.generate_token.outputs.token }}
@@ -41,7 +41,7 @@ jobs:
       - name: setup node modules
         run: npm ci
       - name: Set up JDK
-        uses: actions/setup-java@v6.2.0
+        uses: actions/setup-java@v6.3.0
         with:
           distribution: "zulu"
           java-version: "17"
