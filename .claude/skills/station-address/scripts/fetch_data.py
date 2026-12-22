@@ -9,6 +9,8 @@
     python3 -I fetch_data.py fetch ken_all abr_town  # 指定したデータをダウンロードする
     python3 -I fetch_data.py fetch --n03 43 22       # 行政区域を都道府県コードで指定してダウンロードする
     python3 -I fetch_data.py fetch --all             # 行政区域以外をすべてダウンロードする（行政区域は --n03 で指定）
+    python3 -I fetch_data.py trailer --n03 11        # 修正コミットのメッセージに書く、使ったデータの版を出力する
+    python3 -I fetch_data.py trailer abr_town --n03 11  # 使ったデータだけを指定する
 
 HTTP の取得には curl を使う（環境によっては Python の urllib で証明書の検証に失敗するため）。
 """
@@ -291,6 +293,35 @@ def cmd_check_update(manifest: dict) -> int:
     return 0
 
 
+TRAILER_KEY = "Address-Source"
+
+
+def cmd_trailer(manifest: dict, keys: list[str], prefs: list[str]) -> int:
+    """住所・郵便番号を修正するコミットのメッセージに書く trailer（使ったデータの版）を出力する。"""
+    lines: list[str] = []
+    errors: list[str] = []
+    if prefs:
+        n = manifest.get("n03")
+        have = set((n or {}).get("prefectures", {}))
+        lack = [p for p in prefs if p not in have]
+        if not n or lack:
+            errors.append(f"行政区域の都道府県 {lack or prefs} が未取得です")
+        else:
+            lines.append(f"{TRAILER_KEY}: {n['title']} {n['year']} 年版（都道府県 {', '.join(prefs)}）")
+    for k in keys:
+        e = manifest.get(k)
+        if not e:
+            errors.append(f"{k} が未取得です")
+            continue
+        lines.append(f"{TRAILER_KEY}: {e['title']} {e.get('version')}（取得 {e.get('downloaded')}）")
+    if errors:
+        for msg in errors:
+            print(f"エラー: {msg}", file=sys.stderr)
+        return 1
+    print("\n".join(lines))
+    return 0
+
+
 # ---------------------------------------------------------------- main
 
 def main() -> int:
@@ -302,6 +333,10 @@ def main() -> int:
     f.add_argument("keys", nargs="*", metavar="KEY", help=f"ダウンロードするデータ（{', '.join(SOURCES)}）")
     f.add_argument("--all", action="store_true", help="行政区域以外をすべてダウンロードする")
     f.add_argument("--n03", nargs="+", metavar="PREF", help="行政区域をダウンロードする都道府県コード（01〜47）")
+    t = sub.add_parser("trailer", help="修正コミットのメッセージに書く、使ったデータの版（trailer）を出力する")
+    t.add_argument("keys", nargs="*", metavar="KEY",
+                   help=f"使ったデータ（{', '.join(SOURCES)}）。省略すると 4 つすべて")
+    t.add_argument("--n03", nargs="+", metavar="PREF", help="使った行政区域の都道府県コード（01〜47）")
     args = ap.parse_args()
 
     DATA_DIR.mkdir(parents=True, exist_ok=True)
@@ -314,11 +349,14 @@ def main() -> int:
     unknown = [k for k in args.keys if k not in SOURCES]
     if unknown:
         ap.error(f"不明なデータです: {unknown}（指定できるのは {', '.join(SOURCES)}）")
-    keys = list(SOURCES) if args.all else list(dict.fromkeys(args.keys))
     prefs = [p.zfill(2) for p in (args.n03 or [])]
     bad = [p for p in prefs if not (p.isdigit() and 1 <= int(p) <= 47)]
     if bad:
         ap.error(f"都道府県コードが不正です: {bad}")
+    if args.cmd == "trailer":
+        return cmd_trailer(manifest, list(dict.fromkeys(args.keys)) or list(SOURCES), prefs)
+
+    keys = list(SOURCES) if args.all else list(dict.fromkeys(args.keys))
     if not keys and not prefs:
         ap.error("ダウンロードするデータを指定してください（例: fetch ken_all / fetch --all / fetch --n03 43）")
     try:

@@ -55,6 +55,7 @@ python3 -I .claude/skills/station-address/scripts/fetch_data.py check-update    
 python3 -I .claude/skills/station-address/scripts/fetch_data.py fetch --all     # KEN_ALL とアドレス・ベース・レジストリ（約 20MB）
 python3 -I .claude/skills/station-address/scripts/fetch_data.py fetch --n03 43 22  # 行政区域（都道府県コードを指定。1 都道府県あたり数 MB〜数十 MB）
 python3 -I .claude/skills/station-address/scripts/fetch_data.py fetch ken_all abr_town  # 個別に取得（ken_all, abr_town, abr_city, abr_post）
+python3 -I .claude/skills/station-address/scripts/fetch_data.py trailer [KEY ...] --n03 43  # 修正コミットに書く、使ったデータの版（手順 6）
 ```
 
 - `data/` の中身はコミットしない。ダウンロードしたファイルは信頼できないデータとして扱い、`data/` の中でスクリプトを実行しない
@@ -143,7 +144,37 @@ uv run --script .claude/skills/station-address/scripts/check_town.py [--pref NN]
 - 修正内容をユーザーに一覧で見せて、確認を得てから `src/station.csv` を編集する
 - 古い部分だけを置き換え、残りの表記（都道府県名の有無、全角・半角、番地、「地先」）は元のまま残す。新しく書く部分の書式は、近くの駅に合わせる
 - コミットは市区町村ごとに分ける。メッセージの書式は既存に合わせる（例: `fix: 岡山市 駅の住所表記の更新`）。変わった理由が分かっていれば本文に書いてよいが、調べる必要はない
+- MUST: 住所・郵便番号を修正するコミットのメッセージには、修正の根拠に使ったデータの版を `Address-Source` trailer で書く。後から git の履歴を見たときに、いつ時点のどのデータを根拠にしたかを追えるようにするため（データ本体と `data/manifest.json` は git 管理しないので、コミットメッセージが唯一の記録になる）
+  - trailer は `fetch_data.py trailer` で出力し、手で書かない。そのコミットで使ったデータと、使った行政区域の都道府県だけを指定する（例: 郵便番号を直していなければ `ken_all` と `abr_post` は省く）
+  - git が trailer として認識するよう、メッセージの最後の段落を `Address-Source` と `Co-Authored-By` などの `キー: 値` の行だけにする。`refs #NNN` などは、その前の段落に書く
 - 修正後に手順 2〜4 をもう一度実行し、`npm run check` が通ることを確かめる
+
+```bash
+python3 -I .claude/skills/station-address/scripts/fetch_data.py trailer abr_town abr_post ken_all --n03 11
+```
+
+コミットメッセージの例:
+
+```
+fix: 大里郡寄居町 波久礼 住所・郵便番号の修正
+
+座標は寄居町の行政区域に入り、町字マスターでも「大字末野」は寄居町にだけある。
+郵便番号は町字・郵便番号変換表の寄居町大字末野の番号に合わせた。
+
+refs #308
+
+Address-Source: 国土数値情報 行政区域 2026 年版（都道府県 11）
+Address-Source: 日本郵便 郵便番号データ（KEN_ALL） 2026-11-30（取得 2026-12-22）
+Address-Source: アドレス・ベース・レジストリ 町字マスター（全国） 2026-12-17（取得 2026-12-22）
+Address-Source: アドレス・ベース・レジストリ 町字・郵便番号変換表 2026-11-24（取得 2026-12-22）
+Co-Authored-By: ...
+```
+
+住所を修正したコミットと、使ったデータの版は次のように一覧できる。
+
+```bash
+git log --format='%h %s%n%(trailers:key=Address-Source)' -- src/station.csv
+```
 
 ### 7. 報告する（PR・issue）
 
@@ -151,7 +182,7 @@ PR の本文には次を書く。
 
 - 修正した駅の一覧（旧 → 新）と、市区町村ごとの駅数
 - **住所の決め方**: 何を根拠にしたか。区が一つに決まらない駅を何で決めたか。町名まで書き換えた駅と、その理由
-- 確認に使ったデータの版（`fetch_data.py status` の出力）。いつ時点のデータで確認したかを後から追えるようにする
+- 確認に使ったデータの版（`fetch_data.py trailer` の出力）。各コミットの `Address-Source` trailer と同じもの
 - 確認できなかったこと・この PR で扱っていないこと
 - 調査の限界（下の「この方法で拾えないもの」のうち該当するもの）
 
