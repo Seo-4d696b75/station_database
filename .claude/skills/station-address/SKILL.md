@@ -62,6 +62,8 @@ python3 -I .claude/skills/station-address/scripts/fetch_data.py fetch ken_all ab
 
 ## 確認の手順
 
+手順 2〜4 で住所と情報源のデータを突き合わせるときの、文字の正規化・住所の分解・判定の決まりは [references/matching-rules.md](references/matching-rules.md) にある。データとしての住所の書き方は、このルールの対象外（#307 で決める）。
+
 ### 0. 範囲を決める
 
 ユーザーの依頼から、確認する範囲を決める。
@@ -182,8 +184,8 @@ PR の本文には次を書く。
 
 - [ ] アドレス・ベース・レジストリの 2027-01 の CSV 書式変更に追従する
 - [ ] `scripts/check_municipality.py`: 手順 2
-- [ ] `scripts/check_postal.py`: 手順 3（KEN_ALL の整形を含む）
+- [ ] `scripts/check_postal.py`: 手順 3
 - [ ] `scripts/check_town.py`: 手順 4
 - [ ] `scripts/inspect_station.py`: 1 駅について、行政区域の判定結果・同じ市区町村の町字一覧・KEN_ALL・町字・郵便番号変換表をまとめて表示する（手順 5 の補助）
-- [ ] 住所の書式（都道府県名、全角・半角、大字・小字、粒度）の方針が #303 で決まったら、手順 6 に反映する
+- [ ] 住所の書き方（都道府県名、全角・半角、大字・小字、粒度）が #307 で決まったら、手順 6 に反映する
 - [ ] スクリプトの依存パッケージ（ポリゴン判定など）と、初回の `uv run` で許可を得るルール（station-polyline と同じ）を決める
