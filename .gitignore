@@ -12,3 +12,9 @@ artifact/
 
 # Typescript + node
 /node_modules
+
+# station-address スキルがダウンロードする情報源のデータ（再配布しない）
+.claude/skills/station-address/data/
+
+# Python
+__pycache__/

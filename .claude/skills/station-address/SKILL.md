@@ -44,8 +44,28 @@ description: 駅の住所（src/station.csv の address 列）と郵便番号（
 
 - MUST: ライセンスの条件が分からない情報が混ざらないよう、確認・修正の根拠にはこの 3 つ以外の情報源のデータを使わない
 - 各情報源のダウンロード URL・中身・注意点と、値を書き込んでよいか（出典の表示を含む）は [references/data-sources.md](references/data-sources.md) にある
-- データは scratchpad など、リポジトリ外のキャッシュディレクトリに置く。リポジトリにはコミットしない
-- MUST: データを初めてダウンロードするときは、取得元と容量をユーザーに伝えて許可を得る
+
+### データの取得とキャッシュ
+
+データは `.claude/skills/station-address/data/` に置く（`.gitignore` 済み）。取得には `scripts/fetch_data.py` を使い、取得した版は `data/manifest.json` に記録される。
+
+```bash
+python3 -I .claude/skills/station-address/scripts/fetch_data.py status          # キャッシュの状態（取得日・版・古いかどうか）
+python3 -I .claude/skills/station-address/scripts/fetch_data.py check-update    # 新しい版が出ているか（データ本体はダウンロードしない）
+python3 -I .claude/skills/station-address/scripts/fetch_data.py fetch --all     # KEN_ALL とアドレス・ベース・レジストリ（約 20MB）
+python3 -I .claude/skills/station-address/scripts/fetch_data.py fetch --n03 43 22  # 行政区域（都道府県コードを指定。1 都道府県あたり数 MB〜数十 MB）
+python3 -I .claude/skills/station-address/scripts/fetch_data.py fetch ken_all abr_town  # 個別に取得（ken_all, abr_town, abr_city, abr_post）
+```
+
+- スキルを使い始めるときは、まず `status` でキャッシュの状態を確かめる
+- ダウンロードするのは次の場合だけ。毎回ダウンロードしない
+  - データが無い
+  - ユーザーに更新を指示された
+  - データが古い（`status` が「古い」と表示する: KEN_ALL・アドレス・ベース・レジストリは版が 90 日より前、行政区域はスクリプトの年版より古い）。このときは更新を提案する
+- MUST: ダウンロードする前に、取得元と容量をユーザーに伝えて許可を得る。`check-update` も外部への問い合わせなので、実行する前に伝える
+- 行政区域は全国版（766MB）を取らず、確認する範囲の都道府県の分だけを取る
+- 行政区域の新しい年版（毎年 4〜6 月ごろ公開）が出たら、`scripts/fetch_data.py` の `N03_YEAR` を更新する
+- `data/` の中身はコミットしない。ダウンロードしたファイルは信頼できないデータとして扱い、`data/` の中でスクリプトを実行しない
 
 ## 確認の手順
 
@@ -61,7 +81,7 @@ description: 駅の住所（src/station.csv の address 列）と郵便番号（
 
 ```bash
 # TODO: スクリプト未実装
-uv run --script .claude/skills/station-address/scripts/check_municipality.py --data <DIR> [--pref NN] [--code CODE ...] --out <DIR>
+uv run --script .claude/skills/station-address/scripts/check_municipality.py [--pref NN] [--code CODE ...] --out <DIR>
 ```
 
 - 駅の座標が行政区域のどのポリゴンに入るかで、市区町村（政令市は区まで）を判定する
@@ -72,7 +92,7 @@ uv run --script .claude/skills/station-address/scripts/check_municipality.py --d
 
 ```bash
 # TODO: スクリプト未実装
-uv run --script .claude/skills/station-address/scripts/check_postal.py --data <DIR> [--pref NN] [--code CODE ...] --out <DIR>
+uv run --script .claude/skills/station-address/scripts/check_postal.py [--pref NN] [--code CODE ...] --out <DIR>
 ```
 
 | 段階 | 確認すること | 拾える例 |
@@ -88,7 +108,7 @@ uv run --script .claude/skills/station-address/scripts/check_postal.py --data <D
 
 ```bash
 # TODO: スクリプト未実装
-uv run --script .claude/skills/station-address/scripts/check_town.py --data <DIR> [--pref NN] [--code CODE ...] --out <DIR>
+uv run --script .claude/skills/station-address/scripts/check_town.py [--pref NN] [--code CODE ...] --out <DIR>
 ```
 
 - 住所の町名（大字・町丁目）が、アドレス・ベース・レジストリの町字一覧に今も存在するかを確かめる
@@ -119,6 +139,7 @@ PR の本文には次を書く。
 
 - 修正した駅の一覧（旧 → 新）と、市区町村ごとの駅数
 - **住所の決め方**: 何を根拠にしたか。区が一つに決まらない駅を何で決めたか。町名まで書き換えた駅と、その理由
+- 確認に使ったデータの版（`fetch_data.py status` の出力）。いつ時点のデータで確認したかを後から追えるようにする
 - 確認できなかったこと・この PR で扱っていないこと
 - 調査の限界（下の「この方法で拾えないもの」のうち該当するもの）
 
@@ -156,7 +177,6 @@ PR の本文には次を書く。
 ## TODO（雛形からの残作業）
 
 - [ ] アドレス・ベース・レジストリの 2027-01 の CSV 書式変更に追従する
-- [ ] `scripts/fetch_data.py`: 各データのダウンロードとキャッシュ
 - [ ] `scripts/check_municipality.py`: 手順 1
 - [ ] `scripts/check_postal.py`: 手順 2（KEN_ALL の整形を含む）
 - [ ] `scripts/check_town.py`: 手順 3
