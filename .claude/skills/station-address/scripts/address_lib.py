@@ -1,0 +1,265 @@
+"""station-address スキルの確認スクリプトの共通処理。
+
+references/matching-rules.md の照合ルール（文字の正規化・住所の分解）を実装する。
+照合のときだけ使い、正規化した文字列をデータに書き込まない。
+"""
+
+from __future__ import annotations
+
+import csv
+import json
+import re
+import unicodedata
+from dataclasses import dataclass, field
+from pathlib import Path
+
+SKILL_DIR = Path(__file__).resolve().parent.parent
+DATA_DIR = SKILL_DIR / "data"
+REPO_DIR = SKILL_DIR.parent.parent.parent
+STATION_CSV = REPO_DIR / "src" / "station.csv"
+PREFECTURE_CSV = REPO_DIR / "src" / "prefecture.csv"
+
+
+# ---------------------------------------------------------------- 1. 文字の正規化
+
+_HYPHENS = "−‐‑–—"  # − ‐ ‑ – —
+_KE = "ヶヵ"  # ｹ（半角）は NFKC で ケ になる
+_NO = "の之"
+_VARIANTS = {"髙": "高", "﨑": "崎", "𠮷": "吉"}
+_KANJI_DIGITS = {"〇": 0, "一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
+_KANJI_UNITS = {"十": 10, "百": 100, "千": 1000}
+_KANJI_NUM_BEFORE = re.compile(r"([〇一二三四五六七八九十百千]+)(?=丁目|条|線|号|地割)")
+
+
+def kanji_to_int(s: str) -> int | None:
+    """漢数字の並び（例: 十二、二十四、百五）を整数にする。読めなければ None。"""
+    if any(ch not in _KANJI_DIGITS and ch not in _KANJI_UNITS for ch in s):
+        return None
+    if not any(ch in _KANJI_UNITS for ch in s):
+        # 位取りの書き方（例: 二〇 → 20）
+        return int("".join(str(_KANJI_DIGITS[ch]) for ch in s))
+    total, cur = 0, 0
+    for ch in s:
+        if ch in _KANJI_DIGITS:
+            cur = _KANJI_DIGITS[ch]
+        else:
+            total += (cur or 1) * _KANJI_UNITS[ch]
+            cur = 0
+    return total + cur
+
+
+def normalize(s: str) -> str:
+    """照合用の正規化（matching-rules.md の 1）。"""
+    s = unicodedata.normalize("NFKC", s)
+    for h in _HYPHENS:
+        s = s.replace(h, "-")
+    s = re.sub(r"(?<=\d)ー(?=\d)", "-", s)
+    s = re.sub(r"\s+", "", s)
+    for k in _KE:
+        s = s.replace(k, "ケ")
+    for n in _NO:
+        s = s.replace(n, "ノ")
+    for a, b in _VARIANTS.items():
+        s = s.replace(a, b)
+
+    def _num(m: re.Match[str]) -> str:
+        v = kanji_to_int(m.group(1))
+        return str(v) if v is not None else m.group(1)
+
+    return _KANJI_NUM_BEFORE.sub(_num, s)
+
+
+# ---------------------------------------------------------------- データの読み込み
+
+def load_prefectures() -> dict[int, str]:
+    """都道府県コード → 都道府県名。"""
+    out: dict[int, str] = {}
+    for line in PREFECTURE_CSV.read_text(encoding="utf-8").splitlines():
+        code, name = line.split(",")[:2]
+        out[int(code)] = name
+    return out
+
+
+def load_stations(path: Path = STATION_CSV) -> list[dict[str, str]]:
+    with open(path, encoding="utf-8", newline="") as f:
+        return list(csv.DictReader(f))
+
+
+@dataclass
+class City:
+    """市区町村マスターの 1 行（政令市は市の行と区の行がある）。"""
+    lg_code: str
+    pref: str
+    county: str
+    city: str
+    ward: str
+
+    @property
+    def full_name(self) -> str:
+        """郡を除いた市区町村名（政令市の区は {市}{区}）。"""
+        return self.city + self.ward
+
+    @property
+    def is_designated_city_base(self) -> bool:
+        """政令市の「市の行」か（区の行がある市の、区を持たない行）。外から設定する。"""
+        return self._base
+
+    _base: bool = field(default=False, repr=False)
+
+
+def load_cities() -> dict[str, list[City]]:
+    """都道府県名 → 市区町村マスターの行の一覧。"""
+    path = DATA_DIR / "abr_city" / "mt_city_all.csv"
+    if not path.exists():
+        raise FileNotFoundError(f"市区町村マスターがありません: {path}（fetch_data.py fetch abr_city で取得する）")
+    by_pref: dict[str, list[City]] = {}
+    with open(path, encoding="utf-8", newline="") as f:
+        for r in csv.DictReader(f):
+            if r.get("ablt_date"):
+                continue
+            by_pref.setdefault(r["pref"], []).append(City(r["lg_code"], r["pref"], r["county"], r["city"], r["ward"]))
+    for cities in by_pref.values():
+        with_ward = {c.city for c in cities if c.ward}
+        for c in cities:
+            c._base = not c.ward and c.city in with_ward
+    return by_pref
+
+
+# ---------------------------------------------------------------- 2. 住所の分解（都道府県〜市区町村）
+
+@dataclass
+class ParsedCity:
+    status: str  # ok / ward_missing / ward_unknown / pref_mismatch / city_not_found
+    pref: str | None = None  # 住所の先頭にあった都道府県名（無ければ None）
+    city: City | None = None  # 一致した市区町村マスターの行
+    rest: str = ""  # 市区町村より後ろ（正規化済み）
+    note: str = ""
+
+
+def parse_city(address: str, pref_name: str, cities: list[City], all_pref_names: list[str]) -> ParsedCity:
+    """住所の先頭から都道府県・郡・市区町村（政令市は区まで）を分解する（matching-rules.md の 2.1〜2.2）。"""
+    a = normalize(address)
+    p = normalize(pref_name)
+    found_pref = None
+    if a.startswith(p):
+        a = a[len(p):]
+        found_pref = pref_name
+    else:
+        for other in all_pref_names:
+            if other != pref_name and a.startswith(normalize(other)):
+                return ParsedCity("pref_mismatch", pref=other, note=f"住所の都道府県（{other}）が駅の都道府県（{pref_name}）と違う")
+
+    best: tuple[int, City] | None = None
+    for c in cities:
+        names = [c.full_name]
+        if c.county:
+            names.append(c.county + c.full_name)
+        for n in names:
+            n = normalize(n)
+            if a.startswith(n) and (best is None or len(n) > best[0]):
+                best = (len(n), c)
+    if best is None:
+        return ParsedCity("city_not_found", pref=found_pref, rest=a, note="住所の市区町村名が市区町村マスターに無い（旧市区町村名の可能性）")
+
+    length, city = best
+    rest = a[length:]
+    if city.is_designated_city_base:
+        m = re.match(r"^([^市区町村0-9\-]{1,4}区)", rest)
+        if m:
+            return ParsedCity("ward_unknown", pref=found_pref, city=city, rest=rest[len(m.group(1)):],
+                              note=f"区名（{m.group(1)}）が市区町村マスターに無い（旧区名の可能性）")
+        return ParsedCity("ward_missing", pref=found_pref, city=city, rest=rest, note="政令市の区名が無い")
+    return ParsedCity("ok", pref=found_pref, city=city, rest=rest)
+
+
+# ---------------------------------------------------------------- 行政区域（国土数値情報 N03）
+
+Ring = list[tuple[float, float]]
+
+
+@dataclass
+class Area:
+    """行政区域の 1 つのポリゴン（外周と穴）。"""
+    lg_code5: str
+    county: str
+    city: str
+    ward: str
+    outer: Ring
+    holes: list[Ring]
+    bbox: tuple[float, float, float, float]  # min_lng, min_lat, max_lng, max_lat
+
+    @property
+    def full_name(self) -> str:
+        return self.city + self.ward
+
+
+def _ring(coords: list[list[float]]) -> Ring:
+    return [(float(x), float(y)) for x, y, *_ in coords]
+
+
+def load_areas(pref_code: int, year: int) -> list[Area]:
+    path = DATA_DIR / "n03" / str(year) / f"N03-{year}0101_{pref_code:02d}.geojson"
+    if not path.exists():
+        raise FileNotFoundError(
+            f"行政区域のデータがありません: {path}（fetch_data.py fetch --n03 {pref_code:02d} で取得する）")
+    d = json.loads(path.read_text(encoding="utf-8"))
+    areas: list[Area] = []
+    for f in d["features"]:
+        pr = f["properties"]
+        g = f["geometry"]
+        if g is None:
+            continue
+        polys = g["coordinates"] if g["type"] == "MultiPolygon" else [g["coordinates"]]
+        for poly in polys:
+            outer = _ring(poly[0])
+            xs = [x for x, _ in outer]
+            ys = [y for _, y in outer]
+            areas.append(Area(pr.get("N03_007") or "", pr.get("N03_003") or "", pr.get("N03_004") or "",
+                              pr.get("N03_005") or "", outer, [_ring(h) for h in poly[1:]],
+                              (min(xs), min(ys), max(xs), max(ys))))
+    return areas
+
+
+def _in_ring(x: float, y: float, ring: Ring) -> bool:
+    inside = False
+    n = len(ring)
+    j = n - 1
+    for i in range(n):
+        xi, yi = ring[i]
+        xj, yj = ring[j]
+        if (yi > y) != (yj > y) and x < (xj - xi) * (y - yi) / (yj - yi) + xi:
+            inside = not inside
+        j = i
+    return inside
+
+
+def distance_to_area(lng: float, lat: float, areas: list[Area], name: str,
+                     radii_m: tuple[int, ...] = (25, 50, 100, 200, 400)) -> int | None:
+    """座標の周りを 16 方向に探し、市区町村名（{市}{区}、正規化済みで比べる）が name のポリゴンに入る最小の半径（m）を返す。
+
+    radii_m の範囲で見つからなければ None。境界までのおおよその距離の目安に使う。
+    """
+    import math
+    target = normalize(name)
+    cand = [a for a in areas if normalize(a.full_name) == target]
+    if not cand:
+        return None
+    dlat = 1 / 111_000
+    dlng = 1 / (111_000 * math.cos(math.radians(lat)))
+    for r in radii_m:
+        for k in range(16):
+            t = 2 * math.pi * k / 16
+            if locate(lng + r * math.cos(t) * dlng, lat + r * math.sin(t) * dlat, cand):
+                return r
+    return None
+
+
+def locate(lng: float, lat: float, areas: list[Area]) -> Area | None:
+    """座標が入る行政区域のポリゴンを返す。どれにも入らなければ None。"""
+    for a in areas:
+        x0, y0, x1, y1 = a.bbox
+        if not (x0 <= lng <= x1 and y0 <= lat <= y1):
+            continue
+        if _in_ring(lng, lat, a.outer) and not any(_in_ring(lng, lat, h) for h in a.holes):
+            return a
+    return None

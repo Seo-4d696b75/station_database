@@ -86,12 +86,18 @@ python3 -I .claude/skills/station-address/scripts/fetch_data.py fetch ken_all ab
 ### 2. 市区町村レベルの確認（自動）
 
 ```bash
-# TODO: スクリプト未実装
-uv run --script .claude/skills/station-address/scripts/check_municipality.py [--pref NN] [--code CODE ...] --out <DIR>
+python3 -I .claude/skills/station-address/scripts/check_municipality.py --pref 43 [22 ...] [--out <DIR>]
+python3 -I .claude/skills/station-address/scripts/check_municipality.py --code 1190342 [...]
+python3 -I .claude/skills/station-address/scripts/check_municipality.py --pref 43 --stations <CSV>  # 別の station.csv で確かめる
 ```
 
-- 駅の座標が行政区域のどのポリゴンに入るかで、市区町村（政令市は区まで）を判定する
-- 住所の先頭（都道府県名・郡名を除いた部分）が判定した市区町村名で始まらない駅を、不一致として出力する
+- 駅の座標が行政区域のどのポリゴンに入るかで、市区町村（政令市は区まで）を判定し、住所を分解して得た市区町村と照合する
+- 標準出力に件数と、一致しなかった駅の表（Markdown）を出す。`--out` を付けると全駅の判定結果を `<DIR>/municipality.csv` に書く。一致しない駅があれば終了コード 1
+- 判定は「一致」「不一致」「分解できない」「座標がポリゴン外」。備考に理由を出す
+  - 「政令市の区名が無い」「区名が市区町村マスターに無い（旧区名の可能性）」「住所の市区町村名が市区町村マスターに無い（旧市区町村名の可能性）」: 住所が古い可能性が高い
+  - 「住所の市区町村の境界まで Nm 以内（座標のずれの可能性）」: 住所が正しく、座標が境界の向こうに落ちているだけのことが多い（例: 杉塘停留場）。直す前に手順 5 で確かめる
+- extra の駅は既定で対象外（`--include-extra` で含める。修正はしない）
+- 外部パッケージは使わない（Python 標準ライブラリのみ）
 - 市区町村レベルの判定は信頼できる（#304 では 155 駅すべてで、座標による判定と郵便番号データが一致した）
 
 ### 3. 郵便番号の確認（自動）
@@ -183,9 +189,8 @@ PR の本文には次を書く。
 ## TODO（雛形からの残作業）
 
 - [ ] アドレス・ベース・レジストリの 2027-01 の CSV 書式変更に追従する
-- [ ] `scripts/check_municipality.py`: 手順 2
 - [ ] `scripts/check_postal.py`: 手順 3
 - [ ] `scripts/check_town.py`: 手順 4
 - [ ] `scripts/inspect_station.py`: 1 駅について、行政区域の判定結果・同じ市区町村の町字一覧・KEN_ALL・町字・郵便番号変換表をまとめて表示する（手順 5 の補助）
 - [ ] 住所の書き方（都道府県名、全角・半角、大字・小字、粒度）が #307 で決まったら、手順 6 に反映する
-- [ ] スクリプトの依存パッケージ（ポリゴン判定など）と、初回の `uv run` で許可を得るルール（station-polyline と同じ）を決める
+- [ ] 手順 3・4 のスクリプトも、できれば外部パッケージなし（`python3 -I`）で実装する。必要になったら、初回の `uv run` で許可を得るルール（station-polyline と同じ）を決める
