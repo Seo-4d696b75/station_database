@@ -172,6 +172,122 @@ def parse_city(address: str, pref_name: str, cities: list[City], all_pref_names:
     return ParsedCity("ok", pref=found_pref, city=city, rest=rest)
 
 
+# ---------------------------------------------------------------- 2. 住所の分解（大字・町、丁目）
+
+def strip_aza(s: str) -> str:
+    """先頭の「大字」「字」を取り除く（正規化済みの文字列に使う）。"""
+    if s.startswith("大字"):
+        return s[2:]
+    if s.startswith("字"):
+        return s[1:]
+    return s
+
+
+@dataclass
+class TownIndex:
+    """1 つの市区町村（政令市は区）の町字の一覧（照合用に正規化した名前で引く）。"""
+    oaza: dict[str, str] = field(default_factory=dict)  # 正規化した大字・町名（大字/字を除く）→ 町字マスターの表記
+    chome: dict[str, set[str]] = field(default_factory=dict)  # 正規化した大字・町名 → 正規化した丁目の集合
+
+
+def load_towns(lg_codes: set[str]) -> dict[str, TownIndex]:
+    """町字マスターから、指定した市区町村（6 桁の団体コード）の町字の一覧を読み込む。"""
+    path = DATA_DIR / "abr_town" / "mt_town_all.csv"
+    if not path.exists():
+        raise FileNotFoundError(f"町字マスターがありません: {path}（fetch_data.py fetch abr_town で取得する）")
+    out: dict[str, TownIndex] = {c: TownIndex() for c in lg_codes}
+    with open(path, encoding="utf-8", newline="") as f:
+        for r in csv.DictReader(f):
+            idx = out.get(r["lg_code"])
+            if idx is None or r.get("ablt_date") or not r["oaza_cho"]:
+                continue
+            key = strip_aza(normalize(r["oaza_cho"]))
+            idx.oaza.setdefault(key, r["oaza_cho"])
+            if r["chome"]:
+                idx.chome.setdefault(key, set()).add(normalize(r["chome"]))
+    return out
+
+
+@dataclass
+class ParsedTown:
+    status: str  # ok / city_only / town_not_found / chome_not_found
+    oaza: str = ""  # 一致した大字・町（正規化済み、大字/字を除く）
+    oaza_raw: str = ""  # 町字マスターの表記
+    chome: str = ""  # 住所の丁目（正規化済み。例: 2丁目）。書かれていなければ空
+    rest: str = ""  # 大字・町（丁目）より後ろ（小字・番地など。照合しない）
+    note: str = ""
+
+
+_CHOME = re.compile(r"^(\d+丁目)")
+
+
+def parse_town(rest: str, towns: TownIndex, kyoto: bool = False) -> ParsedTown:
+    """市区町村より後ろ（parse_city の rest）から大字・町と丁目を分解する（matching-rules.md の 2.3〜2.4）。"""
+    s = strip_aza(rest)
+    if not s:
+        return ParsedTown("city_only", note="住所が市区町村までしかない")
+    best: tuple[int, int, str] | None = None  # (長さ, 位置, 名前)
+    for name in towns.oaza:
+        if not name:
+            continue
+        if kyoto:
+            pos = s.find(name)
+            if pos >= 0 and (best is None or len(name) > best[0]):
+                best = (len(name), pos, name)
+        elif s.startswith(name) and (best is None or len(name) > best[0]):
+            best = (len(name), 0, name)
+    if best is None:
+        return ParsedTown("town_not_found", rest=s, note="住所の町名が町字マスターに無い")
+    length, pos, name = best
+    after = s[pos + length:]
+    if after.startswith("町"):
+        # 例: 住所「北安江町」が町字マスターの「北安江」と途中までしか一致していない
+        return ParsedTown("town_not_found", rest=s,
+                          note=f"住所の町名（{name}町）が町字マスターに無い（「{towns.oaza[name]}」と途中まで一致）")
+    m = _CHOME.match(after)
+    if not m:
+        return ParsedTown("ok", oaza=name, oaza_raw=towns.oaza[name], rest=after)
+    chome = m.group(1)
+    status = "ok" if chome in towns.chome.get(name, set()) else "chome_not_found"
+    note = "" if status == "ok" else f"町字マスターに「{towns.oaza[name]}{chome}」が無い"
+    return ParsedTown(status, oaza=name, oaza_raw=towns.oaza[name], chome=chome, rest=after[len(chome):], note=note)
+
+
+# ---------------------------------------------------------------- 郵便番号（KEN_ALL・町字・郵便番号変換表）
+
+def load_ken_all() -> dict[str, set[str]]:
+    """郵便番号（7 桁）→ 市区町村名（KEN_ALL の表記。郡・政令市の区を含む）の集合。町域名は使わない。"""
+    path = DATA_DIR / "ken_all" / "utf_ken_all.csv"
+    if not path.exists():
+        raise FileNotFoundError(f"KEN_ALL がありません: {path}（fetch_data.py fetch ken_all で取得する）")
+    out: dict[str, set[str]] = {}
+    with open(path, encoding="utf-8", newline="") as f:
+        for row in csv.reader(f):
+            out.setdefault(row[2], set()).add(row[7])
+    return out
+
+
+def load_post_codes(lg_codes: set[str]) -> dict[tuple[str, str, str], set[str]]:
+    """町字・郵便番号変換表から (団体コード, 正規化した大字・町名, 正規化した丁目) → 郵便番号の集合 を読み込む。
+
+    丁目を問わず引けるよう、丁目を空にしたキーにも同じ郵便番号を入れる。
+    """
+    path = DATA_DIR / "abr_post" / "abr_post_code.csv"
+    if not path.exists():
+        raise FileNotFoundError(f"町字・郵便番号変換表がありません: {path}（fetch_data.py fetch abr_post で取得する）")
+    out: dict[tuple[str, str, str], set[str]] = {}
+    with open(path, encoding="utf-8", newline="") as f:
+        for r in csv.DictReader(f):
+            if r["lg_code"] not in lg_codes or r.get("dlt_date") or not r["oaza_cho"]:
+                continue
+            oaza = strip_aza(normalize(r["oaza_cho"]))
+            chome = normalize(r["chome"]) if r["chome"] else ""
+            out.setdefault((r["lg_code"], oaza, chome), set()).add(r["post_code"])
+            if chome:
+                out.setdefault((r["lg_code"], oaza, ""), set()).add(r["post_code"])
+    return out
+
+
 # ---------------------------------------------------------------- 行政区域（国土数値情報 N03）
 
 Ring = list[tuple[float, float]]
