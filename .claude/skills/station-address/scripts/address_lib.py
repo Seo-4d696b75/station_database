@@ -25,7 +25,7 @@ PREFECTURE_CSV = REPO_DIR / "src" / "prefecture.csv"
 _HYPHENS = "−‐‑–—"  # − ‐ ‑ – —
 _KE = "ヶヵ"  # ｹ（半角）は NFKC で ケ になる
 _NO = "の之"
-_VARIANTS = {"髙": "高", "﨑": "崎", "𠮷": "吉"}
+_VARIANTS = {"髙": "高", "﨑": "崎", "𠮷": "吉", "澤": "沢", "靱": "靭", "鷆": "鷏"}
 _KANJI_DIGITS = {"〇": 0, "一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
 _KANJI_UNITS = {"十": 10, "百": 100, "千": 1000}
 _KANJI_NUM_BEFORE = re.compile(r"([〇一二三四五六七八九十百千]+)(?=丁目|条|線|号|地割)")
@@ -205,7 +205,17 @@ def load_towns(lg_codes: set[str]) -> dict[str, TownIndex]:
             idx.oaza.setdefault(key, r["oaza_cho"])
             if r["chome"]:
                 idx.chome.setdefault(key, set()).add(normalize(r["chome"]))
+            # 大字名に小字が付いたまま登録されているもの（例: 下原田町字堀）は、小字を外した名前も候補にする
+            pos = key.find("字", 1)
+            if pos > 0:
+                idx.oaza.setdefault(key[:pos], key[:pos])
+            # 大字が甲・乙・丙・丁などで分かれているもの（例: 大字一勝地甲）は、それを外した名前も候補にする
+            if len(key) > 1 and key[-1] in _SUBDIVISIONS:
+                idx.oaza.setdefault(key[:-1], key[:-1])
     return out
+
+
+_SUBDIVISIONS = "甲乙丙丁戊己庚辛壬癸"
 
 
 @dataclass
