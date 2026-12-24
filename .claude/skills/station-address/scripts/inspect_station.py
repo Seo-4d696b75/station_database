@@ -28,8 +28,9 @@ from pathlib import Path
 # python3 -I ではスクリプトのディレクトリが sys.path に入らないため明示的に追加する
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from address_lib import (  # noqa: E402
-    DATA_DIR, STATION_CSV, City, TownIndex, distance_to_area, load_areas, load_cities, load_post_codes,
-    load_prefectures, load_stations, load_towns, locate, normalize, parse_city, parse_town, strip_aza,
+    DATA_DIR, HINT_PREFIX, STATION_CSV, City, TownIndex, distance_to_area, find_town_hint, load_areas, load_cities,
+    load_post_codes, load_prefectures, load_stations, load_towns, locate, normalize, parse_city, parse_town,
+    strip_aza,
 )
 from check_town import suggest, wards_with_town  # noqa: E402
 from fetch_data import N03_YEAR  # noqa: E402
@@ -74,43 +75,55 @@ def surroundings(lng: float, lat: float, areas: list) -> "OrderedDict[int, list[
 def rest_guesses(address: str, pref_name: str) -> list[str]:
     """市区町村名が分解できない住所（旧市区町村名など）について、市区町村より後ろの候補を推測する。
 
-    例: 下都賀郡岩舟町大字静 → [静, 岩舟町静]（旧町名を町名の一部として残す合併に対応するため、後者も試す）
+    旧市区町村名の終わりの位置は分からないので、「市」「町」「村」で終わる位置をすべて試す
+    （例: 石川郡野々市町押野町 は 野々市|町押野町 と 野々市町|押野町 の両方を試す）。
+    旧町名を町名の一部として残す合併に対応するため、旧市区町村名を付けたものも試す
+    （例: 下都賀郡岩舟町大字静 → 静、岩舟町静）。
     """
     a = normalize(address)
     p = normalize(pref_name)
     if a.startswith(p):
         a = a[len(p):]
-    m = re.match(r"^(.{1,5}?郡)?(.{1,6}?[市町村])(.*)$", a)
-    if not m:
-        return []
-    old_city, rest = m.group(2), strip_aza(m.group(3))
-    return [rest, old_city + rest]
+    m = re.match(r"^(.{1,5}?郡)", a)
+    if m:
+        a = a[len(m.group(1)):]
+    out: list[str] = []
+    for i in range(2, min(len(a), 9)):
+        if a[i - 1] not in "市町村":
+            continue
+        old_city, rest = a[:i], strip_aza(a[i:])
+        for r in (rest, old_city + rest):
+            if r and r not in out:
+                out.append(r)
+    return out
 
 
 def find_same_town(rests: list[str], cities: list[City], towns: dict[str, TownIndex],
-                   own_len: int = 0) -> list[tuple[str, str, str, str]]:
-    """都道府県内の市区町村の中から、住所の町名と一致する町名がある市区町村を探す。
+                   own_len: int = 0, loose_in: set[str] | None = None) -> list[tuple[str, str, str, str]]:
+    """都道府県内の市区町村の中から、住所の町名に当たる町がある市区町村を探す。
 
     (表示用の名前, 団体コード, 正規化した大字・町名, 正規化した丁目) の一覧を返す。
-    住所の頭の一部とだけ一致する短い町名（例: 住所「西川田町」に対する「西川」）は除く。
+    探し方は address_lib.find_town_hint のとおり。丸ごと一致がどこかにあればそれだけを返す。
+    丸ごと一致以外（注記付き）は、loose_in（団体コードの先頭 5 桁の集合）の市区町村でだけ探す。
+    都道府県全体で探すと、町名の一部がたまたま一致する雑音が多いため（例: 龍田町 の中の 田町）。
     own_len は、住所の市区町村で一致した町名の長さ（一致しなければ 0）。
     """
-    found: list[tuple[str, str, str, str]] = []
+    exact: list[tuple[str, str, str, str]] = []
+    loose: list[tuple[str, str, str, str]] = []
     for c in cities:
         idx = towns.get(c.lg_code)
         if not idx or c.is_designated_city_base:
             continue
-        for rest in rests:
-            t = parse_town(rest, idx, kyoto=(c.city == "京都市"))
-            if t.status not in ("ok", "chome_not_found"):
-                continue
-            m = re.match(r"^[^\d\-]+", strip_aza(rest))
-            token = m.group(0) if m else ""
-            whole = t.oaza == token or token[len(t.oaza):].startswith("字")  # 町名の部分と丸ごと一致
-            if (own_len and len(t.oaza) >= own_len) or whole:
-                found.append((f"{c.county}{c.full_name}{t.oaza_raw}{t.chome}", c.lg_code, t.oaza, t.chome))
-                break
-    return found
+        hits = [h for h in (find_town_hint(r, idx, kyoto=(c.city == "京都市"), own_len=own_len) for r in rests) if h]
+        if not hits:
+            continue
+        t, how = sorted(hits, key=lambda h: h[1] != HINT_PREFIX)[0]  # 丸ごと一致を優先
+        if how != HINT_PREFIX and loose_in is not None and c.lg_code[:5] not in loose_in:
+            continue
+        label = f"{c.county}{c.full_name}{t.oaza_raw}{t.chome}" + (f"（{how}）" if how else "")
+        (exact if how == HINT_PREFIX else loose).append((label, c.lg_code, t.oaza, t.chome))
+    # 丸ごと一致する町がどこかにあれば、それだけを出す（例: 都田町 に対する 田町 などは出さない）
+    return exact if exact else loose
 
 
 TOWN_STATUS = {"ok": "一致", "town_not_found": "町名が見つからない", "chome_not_found": "丁目が見つからない",
@@ -208,7 +221,11 @@ def main() -> int:
         else:
             rests = rest_guesses(s["address"], pname)
             print(f"- 判定しない（{p.note}）")
-        same = find_same_town(rests, cities, towns, own_len) if rests else []
+        # 注記付きの手がかりは、座標の市区町村と住所の市区町村（政令市は市のすべての区）でだけ探す
+        loose_in = {area.lg_code5} if area else set()
+        if p.city:
+            loose_in |= {c.lg_code[:5] for c in cities if c.city == p.city.city and c.county == p.city.county}
+        same = find_same_town(rests, cities, towns, own_len, loose_in) if rests else []
         print(f"- 同じ都道府県で、住所の町名と一致する町がある市区町村: {' / '.join(x[0] for x in same) or 'なし'}")
         print()
 

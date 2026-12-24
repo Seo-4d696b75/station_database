@@ -28,8 +28,8 @@ from pathlib import Path
 # python3 -I ではスクリプトのディレクトリが sys.path に入らないため明示的に追加する
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from address_lib import (  # noqa: E402
-    STATION_CSV, City, TownIndex, load_cities, load_prefectures, load_stations, load_towns, parse_city, parse_town,
-    strip_aza,
+    STATION_CSV, City, TownIndex, find_town_hint, keep_best_hints, load_cities, load_prefectures, load_stations, load_towns, parse_city,
+    parse_town, strip_aza,
 )
 
 RESULT_OK = "一致"
@@ -72,14 +72,18 @@ def suggest(rest: str, towns: TownIndex) -> list[str]:
 
 
 def wards_with_town(rest: str, city: City, cities: list[City], towns: dict[str, TownIndex]) -> list[str]:
-    """政令市で区名が無い住所について、住所の町名がある区を返す（手順 5 の手がかり）。"""
-    found: list[str] = []
+    """政令市で区名が無い住所について、住所の町名がある区を返す（手順 5 の手がかり）。
+
+    探し方は address_lib.find_town_hint のとおり。先頭一致以外で見つけたものには注記を付ける。
+    """
+    hints: list[tuple[str, str]] = []
     for c in cities:
         if c.city == city.city and c.ward:
-            t = parse_town(rest, towns.get(c.lg_code, TownIndex()), kyoto=(c.city == "京都市"))
-            if t.status in ("ok", "chome_not_found"):
-                found.append(c.ward + t.oaza_raw + t.chome)
-    return found
+            hit = find_town_hint(rest, towns.get(c.lg_code, TownIndex()), kyoto=(c.city == "京都市"))
+            if hit:
+                t, how = hit
+                hints.append((c.ward + t.oaza_raw + t.chome, how))
+    return [name + (f"（{how}）" if how else "") for name, how in keep_best_hints(hints)]
 
 
 def main() -> int:

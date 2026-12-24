@@ -263,6 +263,74 @@ def parse_town(rest: str, towns: TownIndex, kyoto: bool = False) -> ParsedTown:
     return ParsedTown(status, oaza=name, oaza_raw=towns.oaza[name], chome=chome, rest=after[len(chome):], note=note)
 
 
+def _town_token(s: str) -> str:
+    """住所の町名らしき部分（数字・ハイフンの手前まで。末尾の「地先」は除く）。"""
+    m = re.match(r"^[^\d\-]+", s)
+    token = m.group(0) if m else ""
+    return token[:-2] if token.endswith("地先") else token
+
+
+HINT_PREFIX = ""
+HINT_PARTIAL = "町名の先頭が一致"
+HINT_CONTAIN = "町名の一部が一致"
+HINT_NO_CHO = "「町」を除いて一致"
+
+
+def keep_best_hints(hints: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """(表示用の名前, 注記) の一覧から、丸ごと一致（注記なし）があればそれだけを残す。無ければすべて残す。"""
+    exact = [h for h in hints if h[1] == HINT_PREFIX]
+    return exact if exact else hints
+
+
+def find_town_hint(rest: str, towns: TownIndex, kyoto: bool = False,
+                   own_len: int = 0) -> tuple[ParsedTown, str] | None:
+    """直す先の手がかりを探すために、住所の町名に当たる町を探す（手順 4・5 の手がかり用。判定には使わない）。
+
+    次の順に探し、見つかれば (分解結果, 注記) を返す。注記は丸ごと一致なら空。
+    1. 先頭一致: 住所の町名の部分（数字・ハイフンの手前まで）と丸ごと一致するか、続きが「字」なら丸ごと一致とする。
+       own_len（住所の市区町村で一致した町名の長さ）以上の長さでも丸ごと一致とする。
+       それ以外の先頭一致（例: 住所「下伊福上町」に対する「下」）は「町名の先頭が一致」とする
+    2. 住所の中に含まれる町名（2 文字以上）。旧町名が左に付く住所に対応するため、長いもの・後ろにあるものを優先する
+       （例: 灘崎町彦崎 → 彦崎、龍田町大字弓削平ノ上 → 弓削）
+    3. 住所の町名から末尾の「町」を除くと一致する町名（例: 押野町 → 押野）
+
+    呼び出す側は、複数の市区町村で探した結果に keep_best_hints をかけ、丸ごと一致があればそれだけを出す。
+    """
+    s = strip_aza(rest)
+    if not s:
+        return None
+    token = _town_token(s)
+    partial: ParsedTown | None = None
+    t = parse_town(s, towns, kyoto=kyoto)
+    if t.status in ("ok", "chome_not_found"):
+        whole = t.oaza == token or token[len(t.oaza):].startswith("字")
+        if whole or (own_len and len(t.oaza) >= own_len):
+            return t, HINT_PREFIX
+        if len(t.oaza) >= 2:  # 1 文字の町名（例: 町、下）の先頭一致は手がかりにしない
+            partial = t
+    # 2. 住所の中に含まれる町名
+    best: tuple[int, int, str] | None = None
+    for name in towns.oaza:
+        if len(name) < 2:
+            continue
+        pos = s.find(name, 1)
+        while pos > 0:
+            if not s[pos + len(name):].startswith("町") and (best is None or (len(name), pos) > best[:2]):
+                best = (len(name), pos, name)
+            pos = s.find(name, pos + 1)
+    if best is not None:
+        t = parse_town(s[best[1]:], towns)
+        if t.oaza:
+            return t, HINT_CONTAIN
+    # 3. 末尾の「町」を除くと一致する町名
+    if token.endswith("町") and token[:-1] in towns.oaza:
+        name = token[:-1]
+        return ParsedTown("ok", oaza=name, oaza_raw=towns.oaza[name], rest=s[len(token):]), HINT_NO_CHO
+    if partial is not None:
+        return partial, HINT_PARTIAL
+    return None
+
+
 # ---------------------------------------------------------------- 郵便番号（KEN_ALL・町字・郵便番号変換表）
 
 def load_ken_all() -> dict[str, set[str]]:
