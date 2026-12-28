@@ -196,10 +196,15 @@ def load_towns(lg_codes: set[str]) -> dict[str, TownIndex]:
     if not path.exists():
         raise FileNotFoundError(f"町字マスターがありません: {path}（fetch_data.py fetch abr_town で取得する）")
     out: dict[str, TownIndex] = {c: TownIndex() for c in lg_codes}
+    koaza_only: dict[str, dict[str, str]] = {}  # 大字の列が空で小字だけの行（市区町村 → 正規化した小字名 → 表記）
     with open(path, encoding="utf-8", newline="") as f:
         for r in csv.DictReader(f):
             idx = out.get(r["lg_code"])
-            if idx is None or r.get("ablt_date") or not r["oaza_cho"]:
+            if idx is None or r.get("ablt_date"):
+                continue
+            if not r["oaza_cho"]:
+                if r["koaza"]:
+                    koaza_only.setdefault(r["lg_code"], {}).setdefault(strip_aza(normalize(r["koaza"])), r["koaza"])
                 continue
             key = strip_aza(normalize(r["oaza_cho"]))
             idx.oaza.setdefault(key, r["oaza_cho"])
@@ -212,6 +217,11 @@ def load_towns(lg_codes: set[str]) -> dict[str, TownIndex]:
             # 大字が甲・乙・丙・丁などで分かれているもの（例: 大字一勝地甲）は、それを外した名前も候補にする
             if len(key) > 1 and key[-1] in _SUBDIVISIONS:
                 idx.oaza.setdefault(key[:-1], key[:-1])
+    # 大字が一つも無い市区町村（例: 球磨郡湯前町）は、市区町村名の直後に小字が来るので、小字を大字・町と同じに扱う。
+    # 大字のある市区町村では扱わない（例: 西宮市の「字安井」。旧町名などの誤りを見逃さないため）
+    for code, names in koaza_only.items():
+        if not out[code].oaza:
+            out[code].oaza.update(names)
     return out
 
 
