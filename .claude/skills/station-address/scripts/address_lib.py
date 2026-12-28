@@ -188,6 +188,7 @@ class TownIndex:
     """1 つの市区町村（政令市は区）の町字の一覧（照合用に正規化した名前で引く）。"""
     oaza: dict[str, str] = field(default_factory=dict)  # 正規化した大字・町名（大字/字を除く）→ 町字マスターの表記
     chome: dict[str, set[str]] = field(default_factory=dict)  # 正規化した大字・町名 → 正規化した丁目の集合
+    koaza: set[str] = field(default_factory=set)  # oaza のうち、大字の列が空の小字から加えたもの（正規化した名前）
 
 
 def load_towns(lg_codes: set[str]) -> dict[str, TownIndex]:
@@ -197,6 +198,7 @@ def load_towns(lg_codes: set[str]) -> dict[str, TownIndex]:
         raise FileNotFoundError(f"町字マスターがありません: {path}（fetch_data.py fetch abr_town で取得する）")
     out: dict[str, TownIndex] = {c: TownIndex() for c in lg_codes}
     koaza_only: dict[str, dict[str, str]] = {}  # 大字の列が空で小字だけの行（市区町村 → 正規化した小字名 → 表記）
+    oaza_names: dict[str, set[str]] = {}  # 市区町村 → 大字の列の値（数を比べるため）
     with open(path, encoding="utf-8", newline="") as f:
         for r in csv.DictReader(f):
             idx = out.get(r["lg_code"])
@@ -207,6 +209,7 @@ def load_towns(lg_codes: set[str]) -> dict[str, TownIndex]:
                     koaza_only.setdefault(r["lg_code"], {}).setdefault(strip_aza(normalize(r["koaza"])), r["koaza"])
                 continue
             key = strip_aza(normalize(r["oaza_cho"]))
+            oaza_names.setdefault(r["lg_code"], set()).add(r["oaza_cho"])
             idx.oaza.setdefault(key, r["oaza_cho"])
             if r["chome"]:
                 idx.chome.setdefault(key, set()).add(normalize(r["chome"]))
@@ -217,11 +220,16 @@ def load_towns(lg_codes: set[str]) -> dict[str, TownIndex]:
             # 大字が甲・乙・丙・丁などで分かれているもの（例: 大字一勝地甲）は、それを外した名前も候補にする
             if len(key) > 1 and key[-1] in _SUBDIVISIONS:
                 idx.oaza.setdefault(key[:-1], key[:-1])
-    # 大字が一つも無い市区町村（例: 球磨郡湯前町）は、市区町村名の直後に小字が来るので、小字を大字・町と同じに扱う。
-    # 大字のある市区町村では扱わない（例: 西宮市の「字安井」。旧町名などの誤りを見逃さないため）
+    # 大字の列が空の小字が大字より多い市区町村（例: 大字の無い球磨郡湯前町、大字が「字三厩」だけの東津軽郡外ヶ浜町）は、
+    # 町字マスターで町の大半が小字の列に登録されているので、小字を大字・町と同じに扱う。
+    # 大字の多い市区町村では扱わない（例: 西宮市の「字安井」。旧町名などの誤りを見逃さないため）
     for code, names in koaza_only.items():
-        if not out[code].oaza:
-            out[code].oaza.update(names)
+        idx = out[code]
+        if len(names) > len(oaza_names.get(code, set())):
+            for key, raw in names.items():
+                if key not in idx.oaza:
+                    idx.oaza[key] = raw
+                    idx.koaza.add(key)
     return out
 
 
@@ -266,7 +274,8 @@ def parse_town(rest: str, towns: TownIndex, kyoto: bool = False) -> ParsedTown:
                           note=f"住所の町名（{name}町）が町字マスターに無い（「{towns.oaza[name]}」と途中まで一致）")
     m = _CHOME.match(after)
     if not m:
-        return ParsedTown("ok", oaza=name, oaza_raw=towns.oaza[name], rest=after)
+        note = "町字マスターの小字の列（大字の列が空）で一致" if name in towns.koaza else ""
+        return ParsedTown("ok", oaza=name, oaza_raw=towns.oaza[name], rest=after, note=note)
     chome = m.group(1)
     status = "ok" if chome in towns.chome.get(name, set()) else "chome_not_found"
     note = "" if status == "ok" else f"町字マスターに「{towns.oaza[name]}{chome}」が無い"
